@@ -178,6 +178,54 @@ window.Quarto = {
 </script>
 
 </head>
+<style>
+/* Make the filterable DataTable readable with the Solar theme */
+
+.dataTables_wrapper,
+.dataTables_wrapper label,
+.dataTables_wrapper .dataTables_info,
+.dataTables_wrapper .dataTables_paginate {
+  color: #ffffff !important;
+}
+
+/* Table text and borders */
+.dataTables_wrapper table.dataTable,
+.dataTables_wrapper table.dataTable th,
+.dataTables_wrapper table.dataTable td {
+  color: #ffffff !important;
+  border-color: #8a9ba8 !important;
+}
+
+/* Column headers */
+.dataTables_wrapper table.dataTable thead th {
+  color: #ffffff !important;
+  border-bottom: 2px solid #ffffff !important;
+}
+
+/* Search and filter boxes */
+.dataTables_wrapper .dataTables_filter input,
+.dataTables_wrapper .dataTables_length select {
+  color: #ffffff !important;
+  background-color: #263746 !important;
+  border: 1px solid #ffffff !important;
+}
+
+/* Search placeholder */
+.dataTables_wrapper .dataTables_filter input::placeholder {
+  color: #d0d8df !important;
+}
+
+/* Pagination buttons */
+.dataTables_wrapper .dataTables_paginate .paginate_button {
+  color: #ffffff !important;
+  border: 1px solid #8a9ba8 !important;
+}
+
+/* Table row hover */
+.dataTables_wrapper table.dataTable tbody tr:hover {
+  background-color: #34495e !important;
+}
+</style>
 
 <body class="nav-fixed quarto-light">
 
