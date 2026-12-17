@@ -1,23 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp04.html</loc>
-    <lastmod>2026-09-22T03:56:40.165Z</lastmod>
+    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/individual_report.html</loc>
+    <lastmod>2026-12-17T02:27:48.278Z</lastmod>
   </url>
   <url>
-    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp02.html</loc>
-    <lastmod>2026-11-06T21:05:09.053Z</lastmod>
-  </url>
-  <url>
-    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/index.html</loc>
-    <lastmod>2026-09-22T03:45:13.871Z</lastmod>
+    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp03.html</loc>
+    <lastmod>2026-09-22T03:56:35.446Z</lastmod>
   </url>
   <url>
     <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp01.html</loc>
     <lastmod>2026-10-14T01:27:10.690Z</lastmod>
   </url>
   <url>
-    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp03.html</loc>
-    <lastmod>2026-09-22T03:56:35.446Z</lastmod>
+    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/index.html</loc>
+    <lastmod>2026-09-22T03:45:13.871Z</lastmod>
+  </url>
+  <url>
+    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp02.html</loc>
+    <lastmod>2026-11-06T21:05:09.053Z</lastmod>
+  </url>
+  <url>
+    <loc>https://lizgarbarini7.github.io/STA9750-2026-FALL/mp04.html</loc>
+    <lastmod>2026-09-22T03:56:40.165Z</lastmod>
   </url>
 </urlset>
