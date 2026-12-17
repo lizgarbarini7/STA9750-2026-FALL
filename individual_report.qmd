@@ -1,3 +1,4 @@
+
 ---
 title: "Data Center Development and Local Real Estate Markets"
 subtitle: "Do housing markets near data centers behave differently?"
@@ -5,15 +6,15 @@ author: "Liz Garbarini"
 date: today
 format:
   html:
+    theme: solar
     toc: true
     toc-depth: 2
     number-sections: true
     code-fold: true
     code-summary: "Show code"
-    code-tools: true
+    code-tools: false
     code-overflow: wrap
-    fig-width: 10
-    fig-height: 6
+
 execute:
   echo: true
   warning: false
@@ -657,8 +658,8 @@ ggplot(state_gaps, aes(gap, factor(state, levels = state_order), color = result)
   geom_vline(xintercept = 0, linetype = "dashed", color = "gray40") +
   geom_pointrange(aes(xmin = lower, xmax = upper)) +
   facet_wrap(~ outcome, scales = "free_x") +
-  scale_color_manual(values = c("Faster growth within 5 miles" = "#2E7D4F",
-                                "Slower growth within 5 miles" = "#C2553A",
+  scale_color_manual(values = c("Faster within 5 miles" = "#2E7D4F",
+                                "Slower within 5 miles" = "#C2553A",
                                 "No clear difference" = "gray60")) +
   labs(title = "Growth Gap by State: 0-5 vs. 5-15 Miles, 2020-2025",
      x = "Gap in median annual growth (pp)", y = NULL, color = NULL) +

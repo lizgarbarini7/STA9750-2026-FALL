@@ -628,7 +628,7 @@ live_comparison |>
 
 - The charts below show that pre-taped content averages approximately `r round(live_comparison |> filter(content_type == "Pre-taped") |> pull(average_hours) / live_comparison |> filter(content_type == "Live Event") |> pull(average_hours), 1)` times as many hours viewed as live events on Netflix.
 
-- Median viewership is relatively smaller than the average for the two content types. Pre-taped content has a median of `r scales::comma(live_comparison |> filter(content_type == "Pre-taped") |> pull(median_hours) / 1e6, accuracy = 0.01)` hours, compared to `r scales::comma(live_comparison |> filter(content_type == "Live Event") |> pull(median_hours) / 1e6, accuracy = 0.01)` for live events.
+- Median viewership is relatively smaller than the average for the two content types. Pre-taped content has a median of `r scales::comma(live_comparison |> filter(content_type == "Pre-taped") |> pull(median_hours) / 1e6, accuracy = 0.01)` hours, compared to ` r scales::comma(live_comparison |> filter(content_type == "Live Event") |> pull(median_hours) / 1e6, accuracy = 0.01)` for live events.
 
 - The difference is much more noticeable among top tier content. The top 10% of pre-taped titles averages `r scales::comma(live_comparison |> filter(content_type == "Pre-taped") |> pull(top_tier_average) / 1e6, accuracy = 0.01)` hours viewed compared to `r scales::comma(live_comparison |> filter(content_type == "Live Event") |> pull(top_tier_average) / 1e6, accuracy = 0.01)` hours for live events.
 
