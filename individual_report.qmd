@@ -1,0 +1,722 @@
+---
+title: "Data Center Development and Local Real Estate Markets"
+subtitle: "Do housing markets near data centers behave differently?"
+author: "Liz Garbarini"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    code-overflow: wrap
+    fig-width: 10
+    fig-height: 6
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| output: false
+
+required_packages <- c("tidyverse", "sf", "tigris", "units", "fixest", "broom",
+                       "plotly", "scales", "gt", "DT")
+missing_packages <- setdiff(required_packages, rownames(installed.packages()))
+if (length(missing_packages) > 0) {
+  install.packages(missing_packages, repos = "https://cloud.r-project.org")
+}
+invisible(lapply(required_packages, library, character.only = TRUE))
+
+options(tigris_use_cache = TRUE, timeout = 900)
+sf_use_s2(TRUE)   # spherical distance calculations
+set.seed(9750)    # reproducible bootstrap
+dir.create("data", showWarnings = FALSE)
+
+# Analysis parameters
+study_years     <- 2019:2025
+distance_levels <- c("0-5 miles", "5-15 miles", "15-20 miles", "20+ miles")
+outcome_levels  <- c("Home Values", "Active Listings", "Home Sales")
+band_col        <- "operating_distance_band_revised"
+bootstrap_reps  <- 2000
+min_zips        <- 20   # minimum ZIPs per band for a state to be compared
+band_colors     <- c("0-5 miles" = "#1B4965", "5-15 miles" = "#56b4e9",
+                     "15-20 miles" = "#00796B", "20+ miles" = "#D18B47")
+```
+
+```{r}
+#| label: helpers
+
+# Download once into data/, then reuse the local copy
+cached <- function(url, file) {
+  path <- file.path("data", file)
+  if (!file.exists(path)) download.file(url, path, mode = "wb")
+  path
+}
+
+pad_zip <- function(x) str_pad(as.character(x), 5, "left", "0")
+
+assign_distance_band <- function(miles) {
+  case_when(is.na(miles) ~ NA_character_,
+            miles <= 5   ~ "0-5 miles",
+            miles <= 15  ~ "5-15 miles",
+            miles <= 20  ~ "15-20 miles",
+            TRUE         ~ "20+ miles")
+}
+
+# Wide Zillow ZIP file -> one row per ZIP-month
+read_zillow_long <- function(path, value_name) {
+  read_csv(path, show_col_types = FALSE) |>
+    mutate(zip = pad_zip(RegionName)) |>
+    pivot_longer(matches("^\\d{4}-\\d{2}-\\d{2}$"),
+                 names_to = "date", values_to = value_name) |>
+    mutate(date = as.Date(date)) |>
+    select(zip, date, all_of(value_name), StateName)
+}
+
+# Recording-quality checks for a ZIP-month panel
+check_long_data <- function(df, value) {
+  df |>
+    summarise(observations = n(),
+              duplicate_zip_months = sum(duplicated(paste(zip, date))),
+              percent_missing = mean(is.na(.data[[value]])) * 100,
+              zips = n_distinct(zip),
+              first_date = min(date),
+              last_date = max(date))
+}
+
+# Year-over-year growth, only when the previous row is the previous year
+add_growth <- function(data, value) {
+  data |>
+    filter(!is.na(.data[[value]])) |>
+    arrange(zip, year) |>
+    group_by(zip) |>
+    mutate(growth_pct = if_else(
+      year == lag(year) + 1 & lag(.data[[value]]) > 0,
+      (.data[[value]] / lag(.data[[value]]) - 1) * 100,
+      NA_real_)) |>
+    ungroup()
+}
+
+calculate_nearest_distance <- function(zip_points, facilities, prefix) {
+  points <- st_as_sf(facilities, coords = c("longitude", "latitude"), crs = 4326)
+  nearest <- st_nearest_feature(zip_points, points)
+  meters <- st_distance(zip_points, points[nearest, ], by_element = TRUE)
+  zip_points |>
+    st_drop_geometry() |>
+    transmute(zip, "nearest_{prefix}_miles" :=
+                as.numeric(units::set_units(meters, "miles")))
+}
+```
+
+# Motivation and question
+
+**Overarching question (OQ):** When a large data center opens in a county, what happens to local utility prices, employment, real estate, and tax revenue?
+
+**My specific question (SQ):** How is data center development associated with changes in local real estate markets? Is proximity to a data center associated with less favorable residential real estate trends?
+
+In recent years there has been a growing demand for the services data centers provide which has led to accelerated development of data centers across the United States. Although these facilities are providing digital infrastructure, there are many concerns about local resource consumption, land use, and noise pollution and more. Since housing is a major financial asset for Americans, it is essential to examine if proximity to data centers is associated with less favorable residential real estate trends (like slower or negative home growth, or weaker home sales activity).
+
+I answer the sub question in four steps:first measure each ZIP code's distance to the nearest operating facility, next describe growth by distance band, then estimate fixed effects models that compare each ZIP with itself over time, and finally compare the two closest bands state by state.
+
+# What earlier studies found
+
+Earlier work does not agree.
+
+- [Waters and Clower at George Mason University](https://cra.gmu.edu/wp-content/uploads/2025/08/NoVa_DataCenters.pdf) studied 2023 home sales in Northern Virginia and found that homes closer to data centers sold for more.
+- [Priest (2026)](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=6314620) matched Virginia air permits to ZIP level price indices in a difference-in-differences design and found small, slightly positive effects.
+- [Schlauch and Greenhill (2026)](https://escholarship.org/content/qt2z83c21b/qt2z83c21b.pdf), an Energy Institute working paper, studied large data centers nationally. They found that large data centers lowered nearby home values.
+
+These studies differ in place, facility size, distance, and design. My analysis adds national ZIP-level coverage and looks at home sales and listings as well as values.
+
+# Data
+
+## Sources
+
+| Source | Content | Role |
+|------------------|---------------------------|---------------------------|
+| [Data Center Atlas](https://kiankyars.github.io/datacenter-atlas/) | Sites, projects, status evidence | Locations and operating status |
+| Census ZCTA boundaries (2020) | ZIP-like polygons | Distance calculation |
+| [Zillow Research](https://www.zillow.com/research/data/) | Monthly ZIP home value index and inventory | Outcomes 1 and 2 |
+| [Redfin Data Center](https://www.redfin.com/news/data-center/downloads/) | ZIP homes sold, rolling three months | Outcome 3 |
+
+To reproduce this report, download Redfin's monthly all-ZIP "key metrics" CSV into the `data/` folder. All other files download automatically.
+
+## Data center sites
+
+A physical site can host several projects, so I collapse projects to one row per site. A site counts as *operating* if any of its projects is fully or partially operational. I keep only sites whose coordinates are marked as usable for location.
+
+```{r}
+#| label: atlas
+
+atlas_url <- "https://kiankyars.github.io/datacenter-atlas/downloads/latest/"
+read_atlas <- function(name) {
+  # na = "" keeps country code "NA" (Namibia) from being read as missing
+  read_csv(cached(paste0(atlas_url, name, ".csv"), paste0("atlas_", name, ".csv")),
+           na = "", show_col_types = FALSE)
+}
+sites    <- read_atlas("sites")
+projects <- read_atlas("projects")
+
+operating_statuses <- c("operational", "partially_operational")
+
+site_status <- projects |>
+  filter(country_iso_a2 == "US") |>
+  group_by(site_id) |>
+  summarise(has_operating =
+              any(last_observed_physical_status %in% operating_statuses))
+
+us_facilities <- sites |>
+  filter(country_iso_a2 == "US") |>
+  left_join(site_status, by = "site_id") |>
+  mutate(
+    has_operating = coalesce(has_operating, FALSE),
+    usable_location = str_detect(
+      coalesce(geometry_use_scopes_json, ""),
+      paste("official_boundary", "campus_locator", "project_locator",
+            "reviewed_site_locator", "approximate_site_locator", sep = "|"))
+  )
+
+operating_sites <- us_facilities |>
+  filter(has_operating, usable_location,
+         is.finite(latitude), is.finite(longitude)) |>
+  distinct(site_id, .keep_all = TRUE)
+```
+
+The Atlas lists `r comma(nrow(us_facilities))` U.S. sites. Of these, `r comma(nrow(operating_sites))` are operating and have a location listed as usable.
+
+## Distance from each ZIP code
+
+I place one representative point inside each ZIP Code Tabulation Area (ZCTA) and measure the "straight line" distance to the nearest operating site. I use four band groups: 0-5 miles, 5-15 miles, 15-20 miles, and more than 20 miles.
+
+```{r}
+#| label: distances
+#| output: false
+
+zcta_points <- tigris::zctas(year = 2020, cb = TRUE) |>
+  transmute(zip = as.character(ZCTA5CE20)) |>
+  st_make_valid() |>
+  st_transform(4326) |>
+  st_point_on_surface()
+
+zip_distance_bands <- calculate_nearest_distance(
+  zcta_points, operating_sites, "operating") |>
+  mutate("{band_col}" := assign_distance_band(nearest_operating_miles)) |>
+  distinct(zip, .keep_all = TRUE)
+```
+
+```{r}
+#| label: tbl-bands
+#| tbl-cap: "ZIP Code Tabulation Areas by distance to the nearest operating data center"
+
+zip_distance_bands |>
+  count(band = factor(.data[[band_col]], levels = distance_levels)) |>
+  mutate(share = n / sum(n)) |>
+  gt() |>
+  cols_label(band = "Distance Band", n = "ZIP Areas", share = "Share") |>
+  fmt_number(n, decimals = 0) |>
+  fmt_percent(share, decimals = 1)
+```
+
+## Housing outcomes and quality checks
+
+I average each outcome to the ZIP and year level. In order to be used in analysis I require each Zillow ZIP/year combination to have at least six months of data. Redfin's ZIP figures cover rolling three-month windows, so I divide homes sold by three to get a monthly pace and require at least two windows per year.
+
+```{r}
+#| label: housing-data
+
+zillow <- "https://files.zillowstatic.com/research/public_csvs/"
+
+zhvi_long <- read_zillow_long(
+  cached(paste0(zillow, "zhvi/Zip_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"),
+         "zillow_zhvi.csv"), "zhvi")
+
+inventory_long <- read_zillow_long(
+  cached(paste0(zillow, "invt_fs/Zip_invt_fs_uc_sfrcondo_sm_month.csv"),
+         "zillow_inventory.csv"), "inventory")
+
+redfin_file <- file.path(
+  "data",
+  "redfin_housing_market_monthly_all_zips_key_metrics_2012_Jan_to_2026_Oct.csv")
+if (!file.exists(redfin_file)) {
+  stop("Download the Redfin ZIP file and save it as ", redfin_file)
+}
+
+redfin_long <- read_csv(redfin_file, show_col_types = FALSE) |>
+  filter(`REGION TYPE` == "Zip", `IS SEASONALLY ADJUSTED` == FALSE) |>
+  transmute(zip = pad_zip(`REGION NAME`),
+            date = as.Date(`PERIOD END`),
+            monthly_sales = as.numeric(`HOMES SOLD`) / 3) |>
+  filter(!is.na(zip), !is.na(date), is.na(monthly_sales) | monthly_sales >= 0)
+
+# Only ZIP codes within 20 miles are compared
+analysis_zips <- zip_distance_bands |>
+  filter(.data[[band_col]] != "20+ miles") |>
+  select(zip, all_of(band_col))
+
+annualize <- function(long, value) {
+  long |>
+    group_by(zip, year = year(date)) |>
+    summarise(months_available = sum(!is.na(.data[[value]])),
+              value = mean(.data[[value]], na.rm = TRUE),
+              .groups = "drop") |>
+    filter(months_available > 0) |>
+    inner_join(select(zip_distance_bands, zip, all_of(band_col)), by = "zip")
+}
+
+zhvi_annual      <- annualize(zhvi_long, "zhvi")
+inventory_annual <- annualize(inventory_long, "inventory")
+sales_annual     <- redfin_long |>
+  distinct(zip, date, .keep_all = TRUE) |>
+  annualize("monthly_sales") |>
+  filter(months_available >= 2)
+```
+
+```{r}
+#| label: tbl-quality
+#| tbl-cap: "Recording-quality checks on the monthly housing data"
+
+bind_rows(
+  "Home Values"       = check_long_data(zhvi_long, "zhvi"),
+  "Active Listings" = check_long_data(inventory_long, "inventory"),
+  "Home Sales"        = check_long_data(redfin_long, "monthly_sales"),
+  .id = "outcome"
+) |>
+  gt() |>
+  cols_label(outcome = "Outcome", observations = "ZIP-months",
+             duplicate_zip_months = "Duplicates", percent_missing = "Missing (%)",
+             zips = "ZIP Codes", first_date = "First", last_date = "Last") |>
+  fmt_number(c(observations, duplicate_zip_months, zips), decimals = 0) |>
+  fmt_number(percent_missing, decimals = 1)
+```
+
+Missing values mostly reflect ZIP codes that a the data provider does not cover in a given month. Due to this, I use a balanced panel of ZIP codes observed in every year.
+
+# Exploring the data
+
+## Places near data centers already differ
+
+```{r}
+#| label: fig-levels
+#| fig-cap: "Median ZIP home value by distance to an operating data center"
+
+levels_data <- zhvi_annual |>
+  filter(year %in% study_years, months_available >= 6) |>
+  group_by(year, band = factor(.data[[band_col]], levels = distance_levels)) |>
+  summarise(value = median(value), .groups = "drop")
+
+ggplot(levels_data, aes(year, value, color = band)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  scale_color_manual(values = band_colors) +
+  scale_x_continuous(breaks = study_years) +
+  scale_y_continuous(labels = label_dollar(scale = 1e-3, suffix = "K")) +
+  labs(title = "Median Home Values by Distance to a Data Center", x = NULL, y = "Median home value", color = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+```
+
+In 2019, the median home value was `r dollar(levels_data$value[levels_data$year == 2019 & levels_data$band == "0-5 miles"], accuracy = 1000)` within 5 miles of a site and `r dollar(levels_data$value[levels_data$year == 2019 & levels_data$band == "15-20 miles"], accuracy = 1000)` between 15-20 miles. Data centers often locate in areas that already differ from others, so comparing home prices alone would be misleading. I instead compare each ZIP code's growth with its own history. The results show associations, not causation.
+
+## Growth by distance
+
+```{r}
+#| label: growth-summary
+
+growth <- list(
+  "Home Values"       = filter(zhvi_annual, months_available >= 6),
+  "Active Listings" = filter(inventory_annual, months_available >= 6),
+  "Home Sales"        = sales_annual
+) |>
+  map(\(d) add_growth(d, "value") |>
+        filter(year %in% study_years, is.finite(growth_pct)))
+
+growth_summary <- bind_rows(growth, .id = "outcome") |>
+  group_by(outcome = factor(outcome, levels = outcome_levels), year,
+           band = factor(.data[[band_col]], levels = distance_levels)) |>
+  summarise(median_growth = median(growth_pct), zips = n(), .groups = "drop")
+```
+
+```{r}
+#| label: fig-trends
+#| fig-cap: "Median annual ZIP-level growth, 2019-2025 (hover for details)"
+
+trend_plot <- ggplot(growth_summary, aes(
+  year, median_growth, color = band, group = band,
+  text = paste0(outcome, ", ", year, "<br>", band,
+                "<br>Median growth: ", round(median_growth, 2), "%",
+                "<br>ZIPs: ", comma(zips)))) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray55") +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  facet_wrap(~ outcome, scales = "free_y") +
+  scale_color_manual(values = band_colors) +
+  scale_x_continuous(breaks = study_years,
+                     labels = \(x) sprintf("%02d", x %% 100)) +
+  labs(title = "Median Annual Growth by Distance, 2019-2025", x = NULL, y = "Median annual growth (%)", color = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom", panel.grid.minor = element_blank())
+
+ggplotly(trend_plot, tooltip = "text")
+```
+
+I report medians in order to more accurately determine ZIP code level growth. The three indicators move together over time across all bands, which point to large national trends such as interest rates and the global pandemic.
+
+Overall, home value growth was similar across distance bands, although ZIP codes within 5 miles were consistently the lowest. Listings and sales showed larger gaps in some years, but these narrowed by 2024/2025
+
+# Modeling the distance gap
+
+## Strategy
+
+I check whether ZIP codes near data centers have had different housing market trajectories since 2019 compared with those farther away. For example, +1 means a nearby group is doing 1 percentage point better against that comparison group than it did in 2019. 
+
+To make the comparison fair, I account for each ZIP code's usual growth and for statewide changes each year. I then rerun the analysis three other ways: using nationwide instead of state changes, removing unusually high and low values, and keeping only ZIP codes with data every year.
+
+
+```{r}
+#| label: models
+
+zip_state <- zhvi_long |>
+  filter(!is.na(StateName)) |>
+  distinct(zip, StateName) |>
+  group_by(zip) |>
+  filter(n() == 1) |>
+  ungroup()
+
+reg_data <- list("Home Values" = zhvi_annual,
+                 "Active Listings" = inventory_annual,
+                 "Home Sales" = sales_annual) |>
+  map(\(d) add_growth(d, "value") |>
+        filter(year %in% study_years, is.finite(growth_pct)) |>
+        left_join(zip_state, by = "zip"))
+
+
+reg_data <- map(reg_data, \(d) filter(d, .data[[band_col]] != "20+ miles"))
+
+trim_by_year <- function(d) {
+  d |>
+    group_by(year) |>
+    filter(between(growth_pct, quantile(growth_pct, 0.01),
+                   quantile(growth_pct, 0.99))) |>
+    ungroup()
+}
+balance <- function(d) {
+  d |> group_by(zip) |> filter(setequal(year, study_years)) |> ungroup()
+}
+with_state <- map(reg_data, \(d) filter(d, !is.na(StateName)))
+
+fit_fe <- function(data, ref_band = "15-20 miles", fe = "zip + year") {
+  fml <- as.formula(paste0("growth_pct ~ i(year, ", band_col,
+                           ", ref = 2019, ref2 = '", ref_band, "') | ", fe))
+  feols(fml, data = data, vcov = ~zip)
+}
+
+model_sets <- list(
+  "Baseline"         = map(reg_data, fit_fe),
+  "Trimmed"          = map(reg_data |> map(trim_by_year), fit_fe),
+  "Balanced panel"   = map(reg_data |> map(balance), fit_fe),
+  "State-by-year FE" = map(with_state, fit_fe, fe = "zip + StateName^year")
+)
+
+stars <- function(p) {
+  case_when(p < 0.001 ~ "***", p < 0.01 ~ "**", p < 0.05 ~ "*", TRUE ~ "")
+}
+
+extract_coefs <- function(model) {
+  tidy(model) |>
+    filter(str_detect(term, "year::")) |>
+    mutate(year = as.integer(str_extract(term, "20[0-9]{2}")),
+           band = str_extract(term, "(0-5|5-15|15-20|20\\+) miles"))
+}
+
+robustness <- imap(model_sets, \(models, spec) {
+  imap(models, \(m, outcome) extract_coefs(m) |>
+         mutate(outcome = outcome, specification = spec)) |>
+    list_rbind()
+}) |>
+  list_rbind() |>
+  mutate(outcome = factor(outcome, levels = outcome_levels),
+         band = factor(band, levels = distance_levels))
+
+state_fe <- filter(robustness, specification == "State-by-year FE")
+```
+
+
+## Main estimates
+
+
+```{r}
+#| label: fig-coefs
+#| fig-height: 10
+#| fig-cap: "State-by-year fixed-effects estimates with 95% intervals. Reference: 15-20 miles, 2019."
+
+ggplot(state_fe, aes(year, estimate, color = band)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_pointrange(aes(ymin = estimate - 1.96 * std.error,
+                      ymax = estimate + 1.96 * std.error),
+                  position = position_dodge(width = 0.5)) +
+  facet_wrap(~ outcome, scales = "free_y", ncol = 1) +
+  scale_color_manual(values = band_colors) +
+  scale_x_continuous(breaks = 2020:2025) +
+  labs(title = "Change in Growth Gaps Since 2019 (vs. 15-20 Miles)", x = NULL, y = "Change in growth gap vs. 2019 (pp)", color = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom", strip.text = element_text(face = "bold"))
+```
+
+
+```{r}
+#| label: model-counts
+
+sig_counts <- state_fe |>
+  group_by(outcome) |>
+  summarise(positive = sum(p.value < 0.05 & estimate > 0),
+            negative = sum(p.value < 0.05 & estimate < 0),
+            total = n())
+```
+
+Of `r sig_counts$total[1]` estimates per outcome, these show clear differences at the 5% level (positive/negative): home values `r sig_counts$positive[1]`/`r sig_counts$negative[1]`, active listings `r sig_counts$positive[2]`/`r sig_counts$negative[2]`, and home sales `r sig_counts$positive[3]`/`r sig_counts$negative[3]`. Some may be due to chance.
+
+Compared with 2019, home value growth near data centers lost ground compared to ZIP codes 15–20 miles away, especially within 5 miles. The largest drop was in 2021, about 2.2 percentage points. Active listings rose relative to the comparison group in 2021 but fell sharply in 2022, by about 14 points within 5 miles, and remained lower in 2023 and 2025. Home sales jumped about 16 points in 2021, but showed no clear differences in other years. The 5–15 mile group generally followed a similar but weaker pattern. These results are associations and do not show that data centers caused the changes.
+
+## Which results survive other choices?
+
+```{r}
+#| label: fig-robust
+#| fig-height: 8
+#| fig-cap: "Number of the four specifications with p < 0.05. + or - marks a sign shared by all four; ~ marks mixed signs."
+
+robustness |>
+  group_by(outcome, year, band) |>
+  summarise(n_sig = sum(p.value < 0.05),
+            sign = case_when(all(estimate > 0) ~ "+",
+                             all(estimate < 0) ~ "-",
+                             TRUE ~ "~"),
+            .groups = "drop") |>
+  ggplot(aes(factor(year), fct_rev(band), fill = n_sig)) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_label(aes(label = paste0(n_sig, "/4  ", sign)), fill = "white", size = 3.5) +
+  facet_wrap(~ outcome, ncol = 1) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#1B4965", limits = c(0, 4),
+                      name = "Significant\nmodels") +
+  labs(title = "How Consistent Are the Results Across Models?",
+     x = NULL, y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid = element_blank(), strip.text = element_text(face = "bold"))
+```
+
+::: {.callout-note collapse="true" title="The model as an equation"}
+$$g_{zt} = \alpha_z + \gamma_{st} + \sum_{b} \sum_{t \neq 2019} \beta_{bt} \, \mathbf{1}[\text{band}_z = b] \, \mathbf{1}[\text{year} = t] + \varepsilon_{zt}$$ Here $g_{zt}$ is growth in ZIP code $z$ in year $t$, $\alpha_z$ is the ZIP code effect, $\gamma_{st}$ is the state-by-year effect, and $\beta_{bt}$ is the change in the gap for band $b$ since 2019. Standard errors are clustered by ZIP code.
+:::
+
+
+The home value results are the most consistent. Within 5 miles, growth was lower compared to the 15-20 miles group in five of six years (all but 2022), and the 5–15 mile group did in four years (2020, 2021, 2024 and 2025). Active listings within 5 miles rose relative to the comparison group in 2021 but fell in 2022, 2023 and 2025. Home sales show a reliable increase only in 2021.
+
+### The closest comparison: 0-5 vs. 5-15 miles
+
+Here I change the reference group to the 5-15 mile band, using ZIP and year fixed effects. Each number is the change since 2019 in the growth gap between the 0-5 and 5-15 mile bands, in percentage points.
+
+```{r}
+#| label: tbl-near-mid
+#| tbl-cap: "0-5 vs. 5-15 miles (* p < 0.05, ** p < 0.01, *** p < 0.001)"
+
+imap(reg_data, \(d, outcome) {
+  extract_coefs(fit_fe(d, ref_band = "5-15 miles")) |>
+    filter(band == "0-5 miles") |>
+    transmute(outcome = outcome, year,
+              cell = paste0(sprintf("%.2f", estimate), stars(p.value)))
+}) |>
+  list_rbind() |>
+  pivot_wider(names_from = outcome, values_from = cell) |>
+  gt() |>
+  cols_label(year = "Year")
+```
+
+Compared with areas 5–15 miles away, home value growth for zip codes within 5 miles lost ground in 2021 and 2025, by less than 1 percentage point relative to 2019. Listings showed larger but mixed changes, including a 9-point drop in 2022, while sales rose about 11 points in 2021 and showed little change in most other years.
+
+# A check without the model
+
+As a simpler check, I compare average growth for ZIP codes 0-5 miles away to ZIP codes 15-20 miles. To gauge uncertainty, I repeatedly resample ZIP codes (bootstrapping), keeping each one's years together.
+
+
+
+```{r}
+#| label: bootstrap
+
+bootstrap_gaps <- function(data, B = bootstrap_reps) {
+  wide <- data |>
+    filter(year >= 2020) |>
+    select(zip, band = all_of(band_col), year, growth_pct) |>
+    pivot_wider(names_from = year, values_from = growth_pct, names_sort = TRUE)
+
+  # One ZIP-by-year matrix per band makes resampling fast
+  mats <- split(wide, wide$band) |>
+    map(\(d) as.matrix(select(d, -zip, -band)))
+  near <- mats[["0-5 miles"]]
+  far  <- mats[["15-20 miles"]]
+
+  gap <- function(a, b) colMeans(a, na.rm = TRUE) - colMeans(b, na.rm = TRUE)
+  resample <- function(m) m[sample(nrow(m), replace = TRUE), , drop = FALSE]
+  draws <- replicate(B, gap(resample(near), resample(far)))
+
+  tibble(year = as.integer(colnames(near)),
+         difference = gap(near, far),
+         lower = apply(draws, 1, quantile, 0.025),
+         upper = apply(draws, 1, quantile, 0.975))
+}
+
+bootstrap_results <- map(reg_data, bootstrap_gaps) |>
+  list_rbind(names_to = "outcome")
+```
+
+```{r}
+#| label: tbl-bootstrap
+#| tbl-cap: "Raw growth gap, 0-5 miles minus 15-20 miles, with 95% ZIP-level bootstrap intervals"
+
+bootstrap_results |>
+  mutate(cell = sprintf("%.2f [%.2f, %.2f]", difference, lower, upper)) |>
+  select(year, outcome, cell) |>
+  pivot_wider(names_from = outcome, values_from = cell) |>
+  gt() |>
+  cols_label(year = "Year") |>
+  tab_spanner("Difference in Average Growth (Percentage Points)", columns = -year)
+```
+
+
+This table shows the gap in each year. The regression instead shows how the gap changed since 2019, so their results can differ. The numbers in brackets are 95% intervals which show the range. If an interval  includes zero means there is no clear difference.
+
+Here home values grew more slowly within 5 miles than 15–20 miles away in every year, with a clear difference in all years except 2022. The largest gap was 1.8 percentage points in 2021. Active listings grew faster near data centers in 2020, 2021 and 2024, but more slowly in 2022. Home sales grew much faster within 5 miles in 2021, then more slowly from 2022 to 2025.
+
+# State comparison: 0-5 miles vs. 5-15 miles
+
+National averages can hide local differences, so I compare the two closest groups within each state. These areas are more likely to share some local features.
+
+For each state, I compare the median yearly growth from 2020 to 2025. A positive gap means ZIP codes within 5 miles grew faster. States need at least `r min_zips` ZIP codes in each group. The 95% intervals show the uncertainty.
+
+```{r}
+#| label: state-gaps
+
+zip_growth <- with_state |>
+  map(\(d) d |>
+        filter(year >= 2020,
+               .data[[band_col]] %in% c("0-5 miles", "5-15 miles")) |>
+        group_by(zip, StateName, band = .data[[band_col]]) |>
+        summarise(growth = median(growth_pct), .groups = "drop")) |>
+  list_rbind(names_to = "outcome")
+
+boot_median_gap <- function(near, mid, B = bootstrap_reps) {
+  draws <- replicate(B, median(sample(near, replace = TRUE)) -
+                       median(sample(mid, replace = TRUE)))
+  quantile(draws, c(0.025, 0.975), names = FALSE)
+}
+
+state_gaps <- zip_growth |>
+  group_by(outcome, state = StateName) |>
+  filter(sum(band == "0-5 miles") >= min_zips,
+         sum(band == "5-15 miles") >= min_zips) |>
+  summarise(near = list(growth[band == "0-5 miles"]),
+            mid  = list(growth[band == "5-15 miles"]),
+            .groups = "drop") |>
+  mutate(n_near = lengths(near),
+         n_mid = lengths(mid),
+         near_growth = map_dbl(near, median),
+         mid_growth = map_dbl(mid, median),
+         gap = near_growth - mid_growth,
+         ci = map2(near, mid, boot_median_gap),
+         lower = map_dbl(ci, 1),
+         upper = map_dbl(ci, 2),
+         result = case_when(lower > 0 ~ "Faster within 5 miles",
+                            upper < 0 ~ "Slower within 5 miles",
+                            TRUE ~ "No clear difference"),
+         outcome = factor(outcome, levels = outcome_levels)) |>
+  select(-near, -mid, -ci)
+
+state_summary <- state_gaps |>
+  count(outcome, result) |>
+  complete(outcome,
+           result = c("Faster within 5 miles", "Slower within 5 miles",
+                      "No clear difference"),
+           fill = list(n = 0))
+```
+
+```{r}
+#| label: fig-states
+#| fig-height: 11
+#| fig-cap: "Growth gap by state, 0-5 miles minus 5-15 miles, 2020-2025, with 95% bootstrap intervals"
+
+# Order states by their home value gap so other outcomes can be read against it
+state_order <- state_gaps |>
+  arrange(outcome, gap) |>
+  pull(state) |>
+  unique()
+
+ggplot(state_gaps, aes(gap, factor(state, levels = state_order), color = result)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_pointrange(aes(xmin = lower, xmax = upper)) +
+  facet_wrap(~ outcome, scales = "free_x") +
+  scale_color_manual(values = c("Faster growth within 5 miles" = "#2E7D4F",
+                                "Slower growth within 5 miles" = "#C2553A",
+                                "No clear difference" = "gray60")) +
+  labs(title = "Growth Gap by State: 0-5 vs. 5-15 Miles, 2020-2025",
+     x = "Gap in median annual growth (pp)", y = NULL, color = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom", strip.text = element_text(face = "bold"))
+```
+
+
+The results differ widely by state. Home values grew more *slowly* within 5 miles of data centers in New York, Washington, Illinois, Georgia and Colorado, but *faster* in Nebraska, Florida and Oklahoma. Active listings were also mixed, growing *faster* near data centers in New York, New Jersey, California and Pennsylvania and more *slowly* in Texas, Oklahoma and Colorado. Home sales showed no clear difference in any state *except Georgia*. *Virginia*, a major data center market, showed *no clear difference* for any measure.
+
+```{r}
+#| label: tbl-state-summary
+#| tbl-cap: "Number of states by direction of the 0-5 vs. 5-15 mile gap"
+
+state_summary |>
+  pivot_wider(names_from = result, values_from = n) |>
+  gt() |>
+  cols_label(outcome = "Outcome")
+```
+
+The table below lists every state and can be searched and sorted.
+
+```{r}
+#| label: state-table
+
+state_gaps |>
+  transmute(Outcome = outcome, State = state,
+            `ZIPs 0-5` = n_near, `ZIPs 5-15` = n_mid,
+            `Growth 0-5 (%)` = round(near_growth, 2),
+            `Growth 5-15 (%)` = round(mid_growth, 2),
+            `Gap (pp)` = round(gap, 2),
+            Result = result) |>
+  datatable(rownames = FALSE, filter = "top",
+            options = list(pageLength = 10))
+```
+
+These state gaps are descriptive. They do not control for how urban each band is.
+
+# Limitations
+
+- **Location is not random.** Fixed effects remove stable differences but not trends that differ by distance. With 2019 as the only reference year, I have not tested for pre-existing trends.
+- **Geography is approximate.** ZCTAs differ from postal ZIP codes, and one point per area is a rough measure of distance in large rural areas.
+- **All data centers are treated alike.** The analysis ignores size and capacity.
+- **Local conditions are only partly controlled.** Jobs, income, and new construction can change differently across distance bands.
+- **Coverage is uneven.** Zillow and Redfin miss thin markets, and the Atlas could miss facilities, which would place some nearby ZIP codes in farther bands.
+
+# Conclusion
+
+Proximity is more often associated with slower home value growth. Compared
+with ZIP codes 15-20 miles away, ZIP codes within 5 miles grew about 0.5 to 1.8
+percentage points more slowly in 2020, 2021 and 2023-2025. For active listings,
+growth was higher near data centers in 2021 (by approximately 9 points) but lower in 2022
+(by approximately 8 points), showing no consistent direction. Home sales show a notable difference
+only in 2021, when they grew about 14 points faster within 5 miles. 
+
+Overall, findings across all three indicators are mixed. Home values show the strongest pattern, while results for listings and sales are less consistent. Moreover, comparisons between ZIP codes 0-5 miles and 5-15 miles away vary widely across states, making it difficult to determine a broader, geographic trend.
+
+My home value findings are similar to Schlauch and Greenhill, who found that large data centers lowered nearby home values. My findings for Virginia also align with Priest, who found little effect on nearby real estate markets.  However, they differ from Waters and Clower, who found higher sale prices near data centers. These studies look at different locations, distances, and housing measures, so the results are not directly comparable.
+
+For the overarching question, this analysis supplies the residential real estate-market piece. These are associations and do not prove that data centers caused any major difference. Future work could account for facility size, capacity, and local economic conditions. For additional community impacts, please look to my teammates' reports which explore other effects of data center development in local communities.
+
